@@ -1,7 +1,6 @@
 # DESKPILOT
 
-### Phase 2 — Explained in Easy Terms
-
+### Phase 2 
 ---
 
 ## What is Phase 2?
@@ -216,6 +215,6 @@ The GUI was also instantiated in an offscreen test, and its window title was che
 
 ---
 
-## 14. Short explanation for a presentation or viva
+## 14. Short explanation 
 
 > Phase 2 prepares DeskPilot's technical foundation. It creates the project structure, defines the required Python libraries, centralizes application settings, adds logging and startup diagnostics, and creates a local Ollama client that only accepts loopback connections. It also provides a basic command-line and desktop startup interface. The reported 16 automated tests passed. Actual file-management operations are intentionally deferred to later phases.
