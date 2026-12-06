@@ -1,138 +1,221 @@
-# DeskPilot — Phase 2 Documentation
+# DESKPILOT
 
-> **Phase:** 2 — Environment Setup, Configuration, Logging, Local Ollama Client, Startup Diagnostics & Minimal Application Shell  
-> **Target Environment:** Windows 10 (Python 3.11 / 3.12, cross-platform compatible with macOS/Linux)  
-> **Previous Commit:** `0077d39` on `origin/main`
+### Phase 2 — Explained in Easy Terms
 
 ---
 
-## 1. Phase 2 Objectives & Scope
+## What is Phase 2?
 
-Phase 2 establishes the foundational runtime environment and minimal runnable application shell for DeskPilot without implementing any file manipulation operations yet:
+Phase 2 prepares the basic software environment so DeskPilot can run properly. It creates the project structure, sets up Python libraries, connects to a local AI model through Ollama, checks for problems, and opens a basic desktop window.
 
-1. **Approved Project Structure:** Create the package hierarchy (`core/`, `operations/`, `safety/`, `ui/`, `tests/`, `workspace/`, `logs/`) aligned with [technical_architecture.md](technical_architecture.md).
-2. **Dependency Management:** Define `requirements.txt` for the approved Python stack (`PySide6`, `pydantic`, `httpx`, `python-docx`, `openpyxl`, `pypdf`, `Pillow`, `pytest`).
-3. **Configuration (`config.py`):** Centralize paths, timeouts, logging settings, and Ollama settings with strict `localhost` / loopback enforcement, configurable model names, and zero hardcoded credentials or external cloud endpoints.
-4. **Logging (`core/logger.py`):** Configure rotating UTF-8 file logging (`logs/deskpilot.log`) and console logging.
-5. **Local Ollama Client (`core/llm_client.py`):** Implement a local-only HTTP client against Ollama's REST API (`/api/tags` and `/api/chat`).
-6. **Startup Diagnostics (`core/diagnostics.py`):** Detect and report missing Python packages, missing Ollama installation, offline Ollama server, and unavailable models with clear remediation commands.
-7. **Minimal Runnable Application (`main.py` & `ui/main_window.py`):** Provide CLI (`--check`, `--cli`, `--strict`, `--model`) and minimal PySide6 GUI startup modes.
-8. **Windows 10 Installation Guide (`README.md`):** Document exact PowerShell and CMD commands for setting up Python, `.venv`, dependencies, and Ollama on Windows 10.
-9. **Verification (`tests/test_setup.py`):** Validate configuration, security boundaries, logging, diagnostics, and minimal startup through automated tests.
+> **Think of it like building a house:** Phase 2 creates the foundation and basic utilities. The actual file-management features are added in later phases.
+
+### What this guide covers
+1. The purpose of Phase 2
+2. What each folder and file does
+3. How configuration, logging and Ollama work
+4. How startup checks work
+5. How to run and test the application
+6. What is complete — and what is still pending
 
 ---
 
-## 2. Files Created & Updated
+## 1. What are we building in Phase 2?
 
-| File | Purpose |
+The goal is to prepare the parts DeskPilot needs before it can manage files. This phase focuses on the foundation, not on file operations.
+
+> **Note:** Phase 2 does not yet let DeskPilot rename, move, delete or edit files. Those features are intentionally left for later phases.
+
+---
+
+## 2. Understanding the project folders
+
+Imagine the project as an office. Each folder is a department with a particular responsibility.
+
+| Folder | What it is for |
 | :--- | :--- |
-| `.gitignore` | Ignores `.venv/`, `__pycache__/`, `.pytest_cache/`, `.deskpilot_backups/`, runtime files inside `logs/` and `workspace/` (preserving `.gitkeep`), and OS/IDE clutter. |
-| `requirements.txt` | Pins safe major-version ranges for `PySide6`, `pydantic`, `httpx`, `python-docx`, `openpyxl`, `pypdf`, `Pillow`, and `pytest`. |
-| `config.py` | Immutable `AppConfig` dataclass, environment variable overrides, and `validate_local_ollama_url()` loopback enforcement. |
-| `main.py` | Entry point orchestrating configuration loading, logging setup, local `OllamaClient` validation, startup diagnostics, CLI mode, and minimal GUI launch. |
-| `README.md` | Step-by-step Windows 10 installation and usage instructions with exact PowerShell/CMD terminal commands. |
-| `core/__init__.py` | Package initializer for `core`. |
-| `core/logger.py` | `setup_logging()` and `get_logger()` configuring UTF-8 rotating file and stream handlers. |
-| `core/llm_client.py` | `OllamaClient`, typed error hierarchy, `matches_model_name()`, health checks, and `/api/chat` wrapper. |
-| `core/diagnostics.py` | Stdlib-only startup diagnostic suite checking Python version, PyPI dependencies, Ollama executable, local server status, and model availability. |
-| `ui/__init__.py` | Package initializer for `ui`. |
-| `ui/main_window.py` | Minimal Phase 2 `MainWindow` displaying workspace path, local Ollama config, and interactive diagnostic output. |
-| `operations/__init__.py` | Placeholder package for deterministic file tools (intentionally unimplemented in Phase 2). |
-| `safety/__init__.py` | Placeholder package for path validation, confirmation, and backups (implemented in later phases). |
-| `tests/__init__.py` | Package initializer for `tests`. |
-| `tests/test_setup.py` | 16 automated `pytest` tests verifying Phase 2 modules and startup behavior. |
-| `logs/.gitkeep` | Tracks the `logs/` directory in Git while ignoring generated `.log` files. |
-| `workspace/.gitkeep` | Tracks the `workspace/` directory in Git while ignoring user files. |
+| `core/` | The main internal logic of the application. |
+| `operations/` | Will contain file actions such as rename, move and delete. |
+| `safety/` | Will contain safety checks, confirmations and backup logic. |
+| `ui/` | The graphical interface — the windows and buttons users see. |
+| `tests/` | Automated checks to verify that the code behaves correctly. |
+| `workspace/` | The folder where managed user files will be placed or accessed. |
+| `logs/` | Stores records of application activity and errors. |
+
+Example: when a future version renames a file, the interface can receive the user's instruction, core logic can coordinate the request, safety checks can validate it, and the operations module can perform the rename.
 
 ---
 
-## 3. Detailed Implementation Walkthrough
+## 3. Dependencies — `requirements.txt`
 
-### 3.1 Configuration & Localhost Security (`config.py`)
-- **Stdlib-Only Design:** `config.py` imports only Python standard library modules (`dataclasses`, `os`, `pathlib`, `urllib.parse`). This guarantees configuration and diagnostics can load cleanly even on a fresh Windows 10 Python installation before `pip install -r requirements.txt` is run.
-- **Loopback Enforcement (`validate_local_ollama_url`):**
-  - Allows only `http` or `https` schemes.
-  - Restricts `hostname` strictly to `ALLOWED_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}`. Any external or LAN host (e.g., `https://api.openai.com/v1`, `http://192.168.1.50:11434`) raises `ValueError`.
-  - Rejects URLs containing embedded username/password credentials.
-- **Configurable Settings (`AppConfig`):**
-  - `ollama_base_url`: defaults to `http://localhost:11434`, overridable via `DESKPILOT_OLLAMA_URL`.
-  - `ollama_model`: defaults to `qwen2.5:3b`, overridable via `DESKPILOT_OLLAMA_MODEL`.
-  - `ollama_timeout_seconds`: defaults to `30.0`, overridable via `DESKPILOT_OLLAMA_TIMEOUT` (validated as `> 0`).
-  - `log_level`: defaults to `INFO`, overridable via `DESKPILOT_LOG_LEVEL`.
-  - Directory paths (`workspace_dir`, `logs_dir`, `log_file`, `history_file`) are resolved dynamically from `base_dir` using `pathlib.Path` for Windows 10 and POSIX compatibility.
-  - Constants defined for later phases: `REQUIRED_PACKAGES`, `DEFAULT_SUPPORTED_EXTENSIONS`, `PROTECTED_DIR_NAMES`, `backup_dir_name = ".deskpilot_backups"`, and `max_scanned_files = 500`.
+Dependencies are external Python libraries that provide ready-made functionality. They are like tools in a toolbox: instead of writing everything from scratch, DeskPilot uses libraries built for specific jobs.
 
-### 3.2 UTF-8 Rotating Logging (`core/logger.py`)
-- `setup_logging(config, console=True)` ensures `logs/` exists and configures the `deskpilot` logger.
-- Uses `logging.handlers.RotatingFileHandler` writing to `logs/deskpilot.log` with explicit `encoding="utf-8"` (preventing Windows 10 `cp1252` encoding errors), `maxBytes=5 MB`, and `backupCount=3`.
-- Clears pre-existing handlers on re-initialization so repeated calls (such as in automated tests) never duplicate log lines.
-- `get_logger(name)` provides namespaced child loggers under `deskpilot.*`.
+| Library | Simple purpose |
+| :--- | :--- |
+| `PySide6` | Builds the desktop graphical interface. |
+| `Pydantic` | Validates data and checks that it has the expected structure. |
+| `HTTPX` | Sends HTTP requests to the local Ollama server. |
+| `python-docx` | Reads and edits Word documents. |
+| `openpyxl` | Works with Excel spreadsheets. |
+| `pypdf` | Reads and processes PDF files. |
+| `Pillow` | Works with images. |
+| `pytest` | Runs automated tests. |
 
-### 3.3 Local Ollama API Client (`core/llm_client.py`)
-- `OllamaClient(config)` validates `config.ollama_base_url` via `validate_local_ollama_url()` and stores `model` and `timeout_seconds` without any API keys or auth headers.
-- Imports `httpx` lazily via `_import_httpx()`, raising a clear `OllamaClientError` if `httpx` is missing rather than failing at module import time.
-- **Methods implemented:**
-  - `list_models()`: Calls `GET {base_url}/api/tags` and extracts installed model names, translating connection/timeout errors into `OllamaConnectionError`.
-  - `check_health()`: Returns `(healthy: bool, models: list[str], message: str)`.
-  - `is_model_available(model_name=None)`: Uses `matches_model_name()` (supporting exact tags and `:latest` normalization) to confirm whether the configured model is pulled locally, returning exact `ollama pull <model>` remediation when absent.
-  - `chat(messages, json_mode=True, model=None)`: Sends `POST {base_url}/api/chat` with `stream=False` and `format="json"` (when `json_mode=True`), raising `OllamaModelNotFoundError` on HTTP 404.
+Install all listed dependencies from the project folder with:
 
-### 3.4 Startup Diagnostics (`core/diagnostics.py`)
-- Built entirely on the Python standard library (`importlib.util`, `shutil`, `urllib.request`, `json`, `sys`, `os`, `pathlib`) so diagnostics always run even when third-party dependencies are missing.
-- **`run_startup_diagnostics(config)` executes five checks:**
-  1. `check_python_version()`: Fails if `< 3.11`, warns if `>= 3.14` (recommending Python `3.11` or `3.12` for prebuilt `PySide6` wheels on Windows 10), passes for `3.11–3.13`.
-  2. `check_python_packages()`: Inspects `REQUIRED_PACKAGES` via `importlib.util.find_spec()`. Reports exact missing package names and fix command `pip install -r requirements.txt`.
-  3. `check_ollama_installation()`: Checks `shutil.which("ollama")`, `%LOCALAPPDATA%\Programs\Ollama\ollama.exe` (Windows 10 default installer path), and `/Applications/Ollama.app` (macOS). Reports `winget install Ollama.Ollama` / download URL if missing.
-  4. `check_ollama_server_and_model()` — **Server check:** Queries `{ollama_base_url}/api/tags` with `urllib.request`. If unreachable, prompts the user to launch the Ollama app or run `ollama serve`.
-  5. `check_ollama_server_and_model()` — **Model check:** Verifies `config.ollama_model` via `matches_model_name()`. If missing, lists currently installed models and gives `ollama pull <model>`.
-- Returns an immutable `DiagnosticReport` with `format_report()`, `is_ready`, and `has_failures`.
-
-### 3.5 Minimal Application Entry Point & GUI (`main.py`, `ui/main_window.py`)
-- **`main.py`:**
-  - Supports `--check` (run diagnostics and exit `0`/`1`), `--cli` (terminal startup without GUI), `--strict` (exit non-zero if any check fails), and `--model <tag>` (override model at launch).
-  - Initializes `AppConfig`, configures file logging, constructs `OllamaClient(config)` to enforce localhost validation, logs and prints `DiagnosticReport`, and either exits cleanly in CLI/check mode or launches `ui.main_window.launch_gui()`.
-  - If `PySide6` is missing during default GUI launch, prints a clear diagnostic error and `--cli` fallback hint instead of crashing with an unhandled `ImportError`.
-- **`ui/main_window.py`:**
-  - Minimal `MainWindow(QMainWindow)` showing the application header, workspace path, local Ollama URL/model, log file location, formatted diagnostic output (`QTextEdit`), and **Re-run Diagnostics** / **Close** buttons.
-  - No file operations are exposed or implemented yet.
-
-### 3.6 Windows 10 Installation Documentation (`README.md`)
-Documented complete Windows 10 setup steps with copy-pasteable commands:
-- Installing Python 3.12 (`winget install Python.Python.3.12`) and Ollama (`winget install Ollama.Ollama`).
-- Creating and activating `.venv` in PowerShell (`py -3.12 -m venv .venv`, `.\.venv\Scripts\Activate.ps1`, plus `Set-ExecutionPolicy` guidance) and CMD (`.\.venv\Scripts\activate.bat`).
-- Installing dependencies (`python -m pip install --upgrade pip`, `pip install -r requirements.txt`).
-- Starting Ollama (`ollama serve`), pulling `qwen2.5:3b` (`ollama pull qwen2.5:3b`), setting optional PowerShell environment variables, running `python main.py --check` / `python main.py` / `python main.py --cli`, and running `pytest -v`.
+```bash
+pip install -r requirements.txt
+```
 
 ---
 
-## 4. Verification & Test Results
+## 4. Configuration — `config.py`
 
-### 4.1 Virtual Environment & Dependency Installation
-- Created `.venv` locally and installed all packages from `requirements.txt`:
-  - `PySide6==6.12.1`, `pydantic==2.14.4`, `httpx==0.29.0`, `python-docx==1.2.0`, `openpyxl==3.1.5`, `pypdf==5.9.0`, `Pillow==11.3.0`, `pytest==8.4.2`.
+The configuration file is the application's central settings manager. It keeps important values in one place so the developer does not have to search through many files to change a setting.
 
-### 4.2 Automated Test Suite (`.venv/bin/pytest -v`)
-All **16 tests** in `tests/test_setup.py` passed in **0.04s**:
-- Loopback URL allowlist (`localhost`, `127.0.0.1`, `[::1]`) and rejection of external/invalid URLs and embedded credentials (6 parameterized cases).
-- Environment variable configuration overrides (`DESKPILOT_OLLAMA_URL`, `DESKPILOT_OLLAMA_MODEL`, `DESKPILOT_OLLAMA_TIMEOUT`).
-- UTF-8 log creation and duplicate-handler prevention in `setup_logging()`.
-- Model name matching with and without `:latest`.
-- `OllamaClient` rejection of non-local URLs and mocked `/api/tags` health check via `httpx`.
-- Diagnostic detection for missing Python packages, missing Ollama executable, offline Ollama server, and missing model.
-- `main.py --cli` startup/log creation and `main.py --check` non-zero exit code on failure.
+| Setting | Example | Meaning |
+| :--- | :--- | :--- |
+| Ollama URL | `http://localhost:11434` | Where the local Ollama server is expected to run. |
+| Model | `qwen2.5:3b` | Which installed AI model DeskPilot should use by default. |
+| Timeout | `30 seconds` | How long to wait for a response before timing out. |
+| Log level | `INFO` | How much detail to record in the logs. |
 
-### 4.3 Runtime Smoke Checks
-- **Pre-install & Post-install CLI Check (`.venv/bin/python main.py --cli`):**
-  - Successfully initialized configuration, wrote startup diagnostics to `logs/deskpilot.log`, reported `[PASS] Python Packages: All 8 required Python packages are installed.`, `[WARN]` for Python `3.14.4` vs. recommended `3.11`/`3.12`, and `[FAIL]` for Ollama installation/server/model (as Ollama is not installed on this test machine).
-- **Minimal PySide6 GUI Check (`QT_QPA_PLATFORM=offscreen`):**
-  - Instantiated `MainWindow(cfg, rep)` cleanly and verified window title `DeskPilot (0.2.0-phase2)`.
+The settings can also be overridden using environment variables. This makes it possible to change settings without editing the source code.
 
 ---
 
-## 5. Summary
+## 5. Localhost security — keeping AI requests on this computer
 
-Phase 2 successfully put DeskPilot's complete project skeleton, environment, and safety-first configuration in place:
-- **Structure & Setup:** All approved directories, `.gitignore`, `requirements.txt`, and Windows 10 setup instructions (`README.md`) are committed and tracked.
-- **Local-Only & Credential-Free:** `config.py` and `core/llm_client.py` strictly enforce loopback Ollama endpoints (`localhost`/`127.0.0.1`/`::1`) with configurable model tags and zero cloud calls or hardcoded keys.
-- **Fail-Clear Diagnostics & Logging:** `core/diagnostics.py` and `core/logger.py` work even without third-party dependencies installed, clearly pinpointing missing packages, missing Ollama binaries, offline servers, or unpulled models while recording UTF-8 logs in `logs/deskpilot.log`.
-- **Verified Minimal App:** Both the CLI diagnostic mode (`main.py --cli`) and minimal PySide6 shell (`ui/main_window.py`) run cleanly, and all **16/16** Phase 2 unit tests pass (`pytest -v`) with file operations intentionally deferred to subsequent phases.
+DeskPilot is configured to connect only to a local Ollama server. `'Localhost'` means this same computer. The allowed addresses are `localhost`, `127.0.0.1` and `::1`. External or LAN addresses are rejected, as are URLs containing embedded usernames or passwords.
+
+> **Why this matters:** it enforces the project's local-only connection rule. The application is not configured to send prompts to an external cloud API.
+
+---
+
+## 6. Logging — `core/logger.py`
+
+Logging means keeping a record of what happens inside the application. If something goes wrong, the developer can inspect the log instead of guessing.
+
+The log is stored at `logs/deskpilot.log`. It uses UTF-8 encoding so text is handled reliably on Windows. The file rotates at 5 MB and keeps up to three backup log files.
+
+Example of what a log might look like:
+
+```text
+INFO: Application started
+INFO: Ollama connection successful
+WARNING: Document not found
+ERROR: Failed to process document
+```
+
+*These are illustrative examples, not quoted test output.*
+
+---
+
+## 7. Ollama Client — `core/llm_client.py`
+
+This file is the communication bridge between DeskPilot and Ollama. Ollama runs the AI model locally, while the client sends it messages and receives its replies.
+
+The client checks which models are installed, checks whether the server is reachable, and sends chat requests to the selected model.
+
+| API endpoint | What it does |
+| :--- | :--- |
+| `/api/tags` | Returns the list of models installed in Ollama. |
+| `/api/chat` | Sends a conversation to the selected model and gets a response. |
+
+If the required model is not installed, the application can show a command such as:
+
+```bash
+ollama pull qwen2.5:3b
+```
+
+*That command downloads the specified model. It does not install Ollama itself.*
+
+---
+
+## 8. Startup diagnostics — `core/diagnostics.py`
+
+Diagnostics are like a pre-flight check. Before DeskPilot starts, the program checks whether the important parts are available.
+
+| Check | Question it answers |
+| :--- | :--- |
+| Python version | Is the installed Python version supported or recommended? |
+| Python packages | Are all required libraries installed? |
+| Ollama installation | Is the Ollama program installed? |
+| Ollama server | Is the local Ollama service running and reachable? |
+| Model availability | Has the selected model been downloaded into Ollama? |
+
+A diagnostic report may show `PASS`, `WARN` or `FAIL`. If something is missing, it should explain what needs to be fixed and provide a useful command where possible.
+
+---
+
+## 9. Starting DeskPilot — `main.py` and the GUI
+
+`main.py` is the entry point: it loads settings, starts logging, runs diagnostics and decides whether to start the command-line mode or graphical interface.
+
+`ui/main_window.py` creates the basic desktop window. In this phase it displays the workspace location, Ollama settings, log location and diagnostic results. It also has buttons to rerun diagnostics and close the window.
+
+| Command | Meaning |
+| :--- | :--- |
+| `python main.py --check` | Run diagnostics and exit. |
+| `python main.py --cli` | Run in terminal mode without opening the GUI. |
+| `python main.py --strict` | Use strict diagnostic failure handling. |
+| `python main.py --model qwen2.5:3b` | Override the model for this launch. |
+| `python main.py` | Start the default application, including the GUI. |
+
+---
+
+## 10. How everything works together
+
+The startup sequence can be understood as a simple chain:
+
+1. **Launch** — The user runs `main.py`.
+2. **Load settings** — DeskPilot reads its configuration.
+3. **Start logging** — The application prepares its log file.
+4. **Check Ollama** — The application validates and checks the local AI connection.
+5. **Run diagnostics** — It checks Python, libraries, Ollama and the selected model.
+6. **Open the application** — It continues in CLI mode or opens the basic desktop window.
+
+---
+
+## 11. How was Phase 2 tested?
+
+The project includes automated tests run with `pytest`. The documentation reports that all 16 tests passed in 0.04 seconds.
+
+The tests covered configuration and local URL restrictions, environment-variable overrides, logging behavior, model-name matching, Ollama client behavior, diagnostic checks, and command-line startup behavior.
+
+The GUI was also instantiated in an offscreen test, and its window title was checked.
+
+> **Important qualification:** Ollama was not installed on the test machine. The diagnostics correctly reported that Ollama, its server and the selected model were unavailable. Therefore, the test results do not demonstrate a successful live conversation with a running Ollama model.
+
+---
+
+## 12. What is complete — and what comes later?
+
+| Ready in Phase 2 | Not implemented yet |
+| :--- | :--- |
+| Project folder structure | Actual file renaming |
+| Dependency list and setup guide | Moving and deleting files |
+| Central configuration | Editing document contents |
+| Logging and startup diagnostics | Full safety and backup workflows |
+| Local Ollama client structure | Complete AI-powered file-management workflow |
+| Basic desktop window and CLI modes | Finished user-facing file tools |
+
+---
+
+## 13. Key terms to remember
+
+| Term | Easy meaning |
+| :--- | :--- |
+| `API` | A way for two software programs to communicate. |
+| `Localhost` | Your own computer acting as the server. |
+| `Dependency` | An external library the project needs. |
+| `Logging` | A record of what the application does and what goes wrong. |
+| `Diagnostics` | Checks that tell whether the application is ready to run. |
+| `GUI` | Graphical user interface — windows, buttons and visual controls. |
+| `CLI` | Command-line interface — using the application through a terminal. |
+
+---
+
+## 14. Short explanation for a presentation or viva
+
+> Phase 2 prepares DeskPilot's technical foundation. It creates the project structure, defines the required Python libraries, centralizes application settings, adds logging and startup diagnostics, and creates a local Ollama client that only accepts loopback connections. It also provides a basic command-line and desktop startup interface. The reported 16 automated tests passed. Actual file-management operations are intentionally deferred to later phases.
