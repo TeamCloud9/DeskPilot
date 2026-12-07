@@ -74,6 +74,9 @@ def validate_local_ollama_url(url: str) -> str:
     return cleaned
 
 
+ALLOWED_FORMAT_MODES = frozenset({"auto", "schema", "json", "none"})
+
+
 def _parse_timeout(raw_value: str | None, default: float = 30.0) -> float:
     """Parse a positive timeout value from environment configuration."""
     if not raw_value:
@@ -87,12 +90,25 @@ def _parse_timeout(raw_value: str | None, default: float = 30.0) -> float:
     return value
 
 
+def _parse_temperature(raw_value: str | None, default: float = 0.0) -> float:
+    """Parse an LLM sampling temperature between 0.0 and 2.0."""
+    if raw_value is None or raw_value.strip() == "":
+        return default
+    try:
+        value = float(raw_value)
+    except ValueError as exc:
+        raise ValueError(f"Invalid DESKPILOT_OLLAMA_TEMPERATURE value: {raw_value!r}") from exc
+    if not 0.0 <= value <= 2.0:
+        raise ValueError("DESKPILOT_OLLAMA_TEMPERATURE must be between 0.0 and 2.0.")
+    return value
+
+
 @dataclass(frozen=True)
 class AppConfig:
     """Immutable runtime configuration for DeskPilot."""
 
     app_name: str = "DeskPilot"
-    version: str = "0.2.0-phase2"
+    version: str = "0.3.0-phase3"
     base_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parent)
     workspace_dir: Path = field(init=False)
     logs_dir: Path = field(init=False)
@@ -108,12 +124,19 @@ class AppConfig:
     ollama_timeout_seconds: float = field(
         default_factory=lambda: _parse_timeout(os.getenv("DESKPILOT_OLLAMA_TIMEOUT"), 30.0)
     )
+    ollama_temperature: float = field(
+        default_factory=lambda: _parse_temperature(os.getenv("DESKPILOT_OLLAMA_TEMPERATURE"), 0.0)
+    )
+    ollama_format_mode: str = field(
+        default_factory=lambda: os.getenv("DESKPILOT_OLLAMA_FORMAT_MODE", "auto").strip().lower()
+    )
 
     log_level: str = field(default_factory=lambda: os.getenv("DESKPILOT_LOG_LEVEL", "INFO"))
     log_max_bytes: int = 5 * 1024 * 1024
     log_backup_count: int = 3
 
     max_scanned_files: int = 500
+    max_prompt_metadata_files: int = 50
     backup_dir_name: str = ".deskpilot_backups"
     supported_extensions: frozenset[str] = DEFAULT_SUPPORTED_EXTENSIONS
     protected_dir_names: frozenset[str] = PROTECTED_DIR_NAMES
@@ -133,6 +156,17 @@ class AppConfig:
         if not cleaned_model:
             raise ValueError("OLLAMA_MODEL must not be empty.")
         object.__setattr__(self, "ollama_model", cleaned_model)
+
+        if not 0.0 <= self.ollama_temperature <= 2.0:
+            raise ValueError("ollama_temperature must be between 0.0 and 2.0.")
+
+        normalized_mode = self.ollama_format_mode.strip().lower()
+        if normalized_mode not in ALLOWED_FORMAT_MODES:
+            raise ValueError(
+                f"Invalid ollama_format_mode {self.ollama_format_mode!r}; "
+                f"expected one of {sorted(ALLOWED_FORMAT_MODES)}."
+            )
+        object.__setattr__(self, "ollama_format_mode", normalized_mode)
 
     def ensure_directories(self) -> None:
         """Create required runtime directories if they do not exist."""
