@@ -187,7 +187,7 @@ def build_user_prompt(
     return (
         f"User instruction:\n{cleaned_instruction}\n\n"
         f"Project directory file metadata{truncated_note}:\n"
-        f"{json.dumps(metadata_payload, indent=2)}"
+        f"{json.dumps(metadata_payload, separators=(',', ':'))}"
     )
 
 

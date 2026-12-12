@@ -154,7 +154,7 @@ def test_parse_merge_pdfs_intent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     assert sent["json"]["model"] == "qwen2.5:3b"
     assert sent["json"]["stream"] is False
     assert sent["json"]["options"] == {"temperature": 0.0}
-    assert sent["json"]["format"] == INTENT_JSON_SCHEMA
+    assert sent["json"]["format"] == "json"
     assert sent["json"]["messages"][0]["role"] == "system"
     assert "intent parser, NOT an executor" in sent["json"]["messages"][0]["content"]
     assert "report1.pdf" in sent["json"]["messages"][1]["content"]

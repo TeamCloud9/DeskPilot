@@ -86,3 +86,33 @@ def test_validator_rejects_unknown_operation(tmp_path: Path) -> None:
     )
     with pytest.raises(DisallowedOperationError):
         validator.validate(unknown)
+
+
+def test_validator_create_docx_accepts_output_docx_in_files(tmp_path: Path) -> None:
+    validator = Validator(PathValidator(tmp_path))
+    envelope = IntentEnvelope(
+        intent="create_docx",
+        operation_type="write",
+        files=["notes.docx"],
+        parameters={"title": "notes", "content": "Hello from DeskPilot"},
+        requires_confirmation=True,
+    )
+    validated = validator.validate(envelope)
+    assert validated.input_files == ()
+    assert validated.proposed_outputs == (tmp_path.resolve() / "notes.docx",)
+
+
+def test_validator_remaps_convert_image_format_pdf_to_images_to_pdf(tmp_path: Path) -> None:
+    (tmp_path / "a.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "b.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    validator = Validator(PathValidator(tmp_path))
+    envelope = IntentEnvelope(
+        intent="convert_image_format",
+        operation_type="write",
+        files=["a.png", "b.png"],
+        parameters={"target_format": "pdf", "output_dir": "first.pdf"},
+        requires_confirmation=True,
+    )
+    validated = validator.validate(envelope)
+    assert validated.intent == "images_to_pdf"
+    assert validated.proposed_outputs == (tmp_path.resolve() / "first.pdf",)

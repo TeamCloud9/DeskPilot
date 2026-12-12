@@ -336,8 +336,39 @@ class Validator:
                 f"No validation specification registered for {spec.name!r}."
             )
 
+        raw_files = list(envelope.files)
+        raw_params = dict(envelope.parameters)
+
+        # Local models often pick convert_image_format with target_format="pdf"
+        # instead of images_to_pdf when converting images into a PDF.
+        if (
+            spec.name == "convert_image_format"
+            and str(raw_params.get("target_format", "")).strip().lower() == "pdf"
+        ):
+            pdf_spec = get_operation_spec("images_to_pdf")
+            pdf_val_spec = OPERATION_VALIDATION_SPECS.get("images_to_pdf")
+            if pdf_spec is not None and pdf_val_spec is not None:
+                spec = pdf_spec
+                val_spec = pdf_val_spec
+                out_name = raw_params.get("output_filename")
+                if not out_name and str(raw_params.get("output_dir", "")).strip().lower().endswith(".pdf"):
+                    out_name = str(raw_params["output_dir"]).strip()
+                raw_params = {"output_filename": out_name} if out_name else {}
+
         rule = val_spec.file_rule
-        file_count = len(envelope.files)
+
+        # Local models often place the target .docx name in `files` for create_docx
+        # instead of `parameters["output_filename"]`.
+        if (
+            spec.name == "create_docx"
+            and len(raw_files) == 1
+            and raw_files[0].strip().lower().endswith(".docx")
+        ):
+            target_name = raw_files.pop(0).strip()
+            if not raw_params.get("output_filename"):
+                raw_params["output_filename"] = target_name
+
+        file_count = len(raw_files)
         if file_count < rule.min_files:
             raise IntentValidationError(
                 f"Operation '{spec.name}' requires at least {rule.min_files} file(s), got {file_count}."
@@ -352,13 +383,13 @@ class Validator:
                 self.path_validator.validate_input_file(
                     raw_path, allowed_extensions=rule.allowed_extensions
                 )
-                for raw_path in envelope.files
+                for raw_path in raw_files
             )
         except PathValidationError as exc:
             raise IntentValidationError(str(exc)) from exc
 
         try:
-            params_obj = val_spec.param_model.model_validate(envelope.parameters)
+            params_obj = val_spec.param_model.model_validate(raw_params)
         except ValidationError as exc:
             raise IntentValidationError(
                 f"Invalid parameters for '{spec.name}': {exc}"

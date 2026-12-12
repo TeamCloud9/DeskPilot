@@ -77,7 +77,7 @@ def validate_local_ollama_url(url: str) -> str:
 ALLOWED_FORMAT_MODES = frozenset({"auto", "schema", "json", "none"})
 
 
-def _parse_timeout(raw_value: str | None, default: float = 30.0) -> float:
+def _parse_timeout(raw_value: str | None, default: float = 300.0) -> float:
     """Parse a positive timeout value from environment configuration."""
     if not raw_value:
         return default
@@ -122,13 +122,16 @@ class AppConfig:
         default_factory=lambda: os.getenv("DESKPILOT_OLLAMA_MODEL", "qwen2.5:3b")
     )
     ollama_timeout_seconds: float = field(
-        default_factory=lambda: _parse_timeout(os.getenv("DESKPILOT_OLLAMA_TIMEOUT"), 30.0)
+        default_factory=lambda: _parse_timeout(os.getenv("DESKPILOT_OLLAMA_TIMEOUT"), 300.0)
     )
     ollama_temperature: float = field(
         default_factory=lambda: _parse_temperature(os.getenv("DESKPILOT_OLLAMA_TEMPERATURE"), 0.0)
     )
+    # Default to "json" rather than "auto" (schema): Ollama's GBNF schema grammar
+    # decoding on CPU with qwen2.5:3b can stall >120s, while "json" + Pydantic
+    # validation completes in ~10-15s.
     ollama_format_mode: str = field(
-        default_factory=lambda: os.getenv("DESKPILOT_OLLAMA_FORMAT_MODE", "auto").strip().lower()
+        default_factory=lambda: os.getenv("DESKPILOT_OLLAMA_FORMAT_MODE", "json").strip().lower()
     )
 
     log_level: str = field(default_factory=lambda: os.getenv("DESKPILOT_LOG_LEVEL", "INFO"))
