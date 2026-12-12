@@ -108,7 +108,7 @@ class AppConfig:
     """Immutable runtime configuration for DeskPilot."""
 
     app_name: str = "DeskPilot"
-    version: str = "0.3.0-phase3"
+    version: str = "0.5.0"
     base_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parent)
     workspace_dir: Path = field(init=False)
     logs_dir: Path = field(init=False)

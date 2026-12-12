@@ -9,7 +9,10 @@ DeskPilot is a privacy-preserving, locally deployed AI desktop assistant for aut
 ## Project Status
 
 - **Phase 1:** Technical architecture approved (`docs/technical_architecture.md`)
-- **Phase 2 (Current):** Windows 10 Python environment setup, project directory structure, configuration, UTF-8 logging, localhost-only Ollama client, startup diagnostics, and minimal application shell.
+- **Phase 2:** Windows Python environment, localhost-only config, UTF-8 logging, and startup diagnostics
+- **Phase 3:** Local Ollama HTTP client (`qwen2.5:3b`), metadata-only `FileScanner`, and structured JSON `IntentParser`
+- **Phase 4:** Path sandboxing, backup & confirmation gating, allowlist validation, and 30 deterministic file operations across Word, Excel, PDF, images, and local directories
+- **Phase 5 (Current):** Full PySide6 desktop GUI (file browser, write confirmation panel, JSONL operation history) and end-to-end verification
 
 ---
 
@@ -20,24 +23,28 @@ DeskPilot/
 ├── main.py                  # Application entry point & startup diagnostics runner
 ├── config.py                # Central localhost-only config & env overrides
 ├── requirements.txt         # Python dependencies
-├── README.md                # Windows 10 setup & usage instructions
-├── docs/
-│   └── technical_architecture.md
+├── README.md                # Windows setup & usage instructions
+├── docs/                    # Architecture & phase documentation
 ├── core/
-│   ├── __init__.py
 │   ├── diagnostics.py       # Python, package, Ollama binary, server & model checks
+│   ├── execution_manager.py # Orchestrates scan -> parse -> validate -> confirm -> execute
+│   ├── file_scanner.py      # Bounded metadata-only workspace scanner
+│   ├── intent_parser.py     # Plain-language -> strict JSON intent parser
 │   ├── llm_client.py        # Local loopback Ollama HTTP API client
-│   └── logger.py            # Rotating UTF-8 file & console logging
-├── operations/              # Deterministic file tools (added in upcoming phases)
-├── safety/                  # Path sandboxing, confirmation & backups (upcoming phases)
+│   ├── logger.py            # Rotating UTF-8 file & console logging
+│   ├── operation_registry.py# Allowlisted catalog of 30 operations
+│   ├── output_manager.py    # Collision-safe output naming & backup integration
+│   └── validator.py         # Pydantic parameter & path validation
+├── operations/              # Deterministic file tools (Word, Excel, PDF, Images, Files)
+├── safety/                  # Path sandboxing, confirmation gating & backup manager
 ├── ui/
-│   ├── __init__.py
-│   └── main_window.py       # Minimal Phase 2 PySide6 diagnostic window
-├── tests/
-│   ├── __init__.py
-│   └── test_setup.py        # Phase 2 setup & diagnostic tests
+│   ├── main_window.py       # Interactive PySide6 desktop window
+│   ├── file_browser.py      # Workspace tree viewer
+│   ├── confirmation_panel.py# Write-operation approval & overwrite/backup controls
+│   └── history_panel.py     # Persistent operation history (logs/history.jsonl)
+├── tests/                   # Unit, security, LLM integration & UI test suites
 ├── workspace/               # Default local project workspace
-└── logs/                    # Rotating logs (logs/deskpilot.log)
+└── logs/                    # Rotating logs (logs/deskpilot.log) & history.jsonl
 ```
 
 ---
@@ -115,7 +122,8 @@ DeskPilot connects **only** to a local loopback Ollama URL (`localhost`, `127.0.
 ```powershell
 $env:DESKPILOT_OLLAMA_URL = "http://localhost:11434"
 $env:DESKPILOT_OLLAMA_MODEL = "qwen2.5:3b"
-$env:DESKPILOT_OLLAMA_TIMEOUT = "30"
+$env:DESKPILOT_OLLAMA_TIMEOUT = "300"
+$env:DESKPILOT_OLLAMA_FORMAT_MODE = "json"
 $env:DESKPILOT_LOG_LEVEL = "INFO"
 ```
 

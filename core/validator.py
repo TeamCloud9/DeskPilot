@@ -357,6 +357,12 @@ class Validator:
 
         rule = val_spec.file_rule
 
+        # Directory-level operations (max_files == 0) operate on the workspace/subpath;
+        # small local models often echo workspace files into `files`, which we safely ignore
+        # after validate_intent_payload has already checked them for path safety.
+        if rule.max_files == 0 and raw_files:
+            raw_files = []
+
         # Local models often place the target .docx name in `files` for create_docx
         # instead of `parameters["output_filename"]`.
         if (
@@ -387,6 +393,13 @@ class Validator:
             )
         except PathValidationError as exc:
             raise IntentValidationError(str(exc)) from exc
+
+        # Small local models often emit `null` for optional parameters that have non-None defaults.
+        for key in list(raw_params.keys()):
+            if raw_params[key] is None:
+                field_info = val_spec.param_model.model_fields.get(key)
+                if field_info is not None and not field_info.is_required() and field_info.default is not None:
+                    raw_params.pop(key)
 
         try:
             params_obj = val_spec.param_model.model_validate(raw_params)

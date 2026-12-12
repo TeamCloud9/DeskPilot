@@ -116,3 +116,31 @@ def test_validator_remaps_convert_image_format_pdf_to_images_to_pdf(tmp_path: Pa
     validated = validator.validate(envelope)
     assert validated.intent == "images_to_pdf"
     assert validated.proposed_outputs == (tmp_path.resolve() / "first.pdf",)
+
+
+def test_validator_clears_echoed_files_for_directory_operations(tmp_path: Path) -> None:
+    validator = Validator(PathValidator(tmp_path))
+    envelope = IntentEnvelope(
+        intent="find_duplicate_files",
+        operation_type="read",
+        files=["a.pdf", "b.pdf"],
+        parameters={},
+        requires_confirmation=False,
+    )
+    validated = validator.validate(envelope)
+    assert validated.intent == "find_duplicate_files"
+    assert validated.input_files == ()
+
+
+def test_validator_uses_default_when_llm_sends_null_for_non_null_default_param(tmp_path: Path) -> None:
+    (tmp_path / "sales.xlsx").write_bytes(b"PK\x03\x04")
+    validator = Validator(PathValidator(tmp_path))
+    envelope = IntentEnvelope(
+        intent="read_xlsx",
+        operation_type="read",
+        files=["sales.xlsx"],
+        parameters={"sheet_name": None, "max_rows": None},
+        requires_confirmation=False,
+    )
+    validated = validator.validate(envelope)
+    assert validated.parameters.max_rows == 50
