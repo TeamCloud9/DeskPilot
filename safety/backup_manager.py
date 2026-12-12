@@ -1,50 +1,68 @@
-"""Pre-write backup management inside the project directory."""
+"""Pre-write backup management for DeskPilot."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import shutil
 
-from config import AppConfig
 
+@dataclass(frozen=True)
+class BackupRecord:
+    """Metadata describing a pre-write backup snapshot."""
 
-class BackupError(RuntimeError):
-    """Raised when creating a pre-write backup fails."""
+    original_path: Path
+    backup_path: Path
+    timestamp: str
 
 
 class BackupManager:
-    """Creates timestamped backups inside a hidden folder within project_root."""
+    """Creates timestamped backups inside <project_root>/.deskpilot_backups/."""
 
     def __init__(
         self,
         project_root: Path,
         *,
-        backup_dir_name: str = AppConfig.backup_dir_name,
+        backup_dir_name: str = ".deskpilot_backups",
     ) -> None:
-        self.project_root = project_root.resolve(strict=True)
-        self.backup_dir = (self.project_root / backup_dir_name).resolve(strict=False)
-        if not self.backup_dir.is_relative_to(self.project_root):
-            raise BackupError("Backup directory must remain inside the project root.")
+        self.project_root = Path(project_root).resolve(strict=True)
+        self.backup_dir = self.project_root / backup_dir_name
 
-    def create_backup(self, target_path: Path) -> Path:
-        """Copy an existing target file into the backup directory before overwriting."""
-        resolved_target = target_path.resolve(strict=True)
-        if not resolved_target.is_relative_to(self.project_root):
-            raise BackupError("Cannot back up a file outside the project directory.")
-        if not resolved_target.is_file():
-            raise BackupError(f"Backup target is not a file: {resolved_target}")
-
+    def _ensure_backup_dir(self) -> Path:
         self.backup_dir.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        candidate = self.backup_dir / f"{timestamp}_{resolved_target.name}"
-        counter = 1
-        while candidate.exists():
-            candidate = (
-                self.backup_dir
-                / f"{timestamp}_{counter}_{resolved_target.stem}{resolved_target.suffix}"
-            )
-            counter += 1
+        return self.backup_dir
 
-        shutil.copy2(resolved_target, candidate)
-        return candidate
+    def create_backup(self, target_path: Path) -> BackupRecord:
+        """Copy an existing file inside project_root into .deskpilot_backups/ before overwrite."""
+        resolved = Path(target_path).resolve(strict=True)
+        if not resolved.is_relative_to(self.project_root):
+            raise ValueError(f"Cannot back up file outside workspace: {target_path}")
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Cannot back up missing file: {target_path}")
+
+        backup_root = self._ensure_backup_dir()
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        rel = resolved.relative_to(self.project_root)
+        safe_name = "__".join(rel.parts)
+        backup_path = backup_root / f"{stamp}_{safe_name}"
+        shutil.copy2(resolved, backup_path)
+        return BackupRecord(
+            original_path=resolved,
+            backup_path=backup_path,
+            timestamp=stamp,
+        )
+
+    def write_manifest(self, operation: str, entries: list[dict[str, str]]) -> Path:
+        """Write a JSON manifest recording batch rename/move operations for rollback visibility."""
+        backup_root = self._ensure_backup_dir()
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+        manifest_path = backup_root / f"{stamp}_{operation}_manifest.json"
+        payload = {
+            "operation": operation,
+            "timestamp_utc": stamp,
+            "entries": entries,
+        }
+        manifest_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return manifest_path

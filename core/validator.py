@@ -1,9 +1,4 @@
-"""Strict intent and parameter validator for DeskPilot.
-
-Validates raw model outputs against the DeskPilot JSON contract, operation
-registry allowlist, operation type, per-operation Pydantic schemas, file
-existence, extensions, path containment, and output filenames.
-"""
+"""Strict per-operation parameter & path validation for DeskPilot."""
 
 from __future__ import annotations
 
@@ -11,298 +6,435 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from core.intent_parser import (
     DisallowedOperationError,
     IntentEnvelope,
     IntentValidationError,
-    MalformedModelResponseError,
-    _scan_parameters_for_code_injection,
-    extract_json_object,
 )
-from core.operation_registry import OperationRegistry, OperationSpec
-from core.output_manager import OutputManager, OutputTargetPreview
-from safety.backup_manager import BackupManager
-from safety.path_validator import PathSecurityError, PathValidationError, PathValidator
+from core.operation_registry import get_operation_spec
+from safety.path_validator import PathValidationError, PathValidator
 
 
-_CLARIFICATION_PLACEHOLDERS = frozenset({"", "clarify", "clarification", "unknown", "none"})
+# ---------------------------------------------------------------------------
+# Strict Per-Operation Parameter Schemas (extra="forbid")
+# ---------------------------------------------------------------------------
 
 
-class UnknownOperationError(DisallowedOperationError):
-    """Raised when the model outputs an operation ID outside the allowlist."""
+class StrictParamModel(BaseModel):
+    """Base Pydantic model forbidding unknown parameter keys."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
-class OperationTypeMismatchError(IntentValidationError):
-    """Raised when model operation_type conflicts with the registry definition."""
+class MergeDocxParams(StrictParamModel):
+    output_filename: str = Field(default="merged.docx", min_length=1)
 
 
-class InvalidParametersError(IntentValidationError):
-    """Raised when operation parameters fail strict schema validation."""
+class ExtractDocxTextParams(StrictParamModel):
+    include_tables: bool = True
 
 
-class FileValidationError(IntentValidationError):
-    """Raised when input files fail count, existence, or extension checks."""
+class EmptyParams(StrictParamModel):
+    pass
 
 
-class UnsafePathError(IntentValidationError):
-    """Raised when any input or output path violates containment or filename safety."""
+class SearchTextParams(StrictParamModel):
+    query: str = Field(..., min_length=1)
+    case_sensitive: bool = False
 
 
-class PolicyViolationError(IntentValidationError):
-    """Raised when model output violates read/write confirmation or anti-code rules."""
+class ReplaceDocxTextParams(StrictParamModel):
+    find_text: str = Field(..., min_length=1)
+    replace_text: str = ""
+    output_filename: str | None = None
+
+
+class CreateDocxParams(StrictParamModel):
+    title: str | None = None
+    content: str = ""
+    output_filename: str = Field(default="document.docx", min_length=1)
+
+
+class ReadXlsxParams(StrictParamModel):
+    sheet_name: str | None = None
+    max_rows: int = Field(default=50, ge=1, le=5000)
+
+
+class RemoveXlsxDuplicatesParams(StrictParamModel):
+    sheet_name: str | None = None
+    subset_columns: list[str] | None = None
+    output_filename: str | None = None
+
+
+class SortXlsxRowsParams(StrictParamModel):
+    column: str = Field(..., min_length=1)
+    ascending: bool = True
+    sheet_name: str | None = None
+    output_filename: str | None = None
+
+
+class FilterXlsxRowsParams(StrictParamModel):
+    column: str = Field(..., min_length=1)
+    operator: Literal["eq", "ne", "gt", "gte", "lt", "lte", "contains"] = "eq"
+    value: Any
+    sheet_name: str | None = None
+
+
+class ModifyXlsxColumnsParams(StrictParamModel):
+    action: Literal["add", "remove"]
+    column_name: str = Field(..., min_length=1)
+    default_value: Any = ""
+    sheet_name: str | None = None
+    output_filename: str | None = None
+
+
+class AggregateXlsxParams(StrictParamModel):
+    column: str = Field(..., min_length=1)
+    metrics: list[Literal["sum", "avg", "min", "max"]] = Field(
+        default_factory=lambda: ["sum", "avg", "min", "max"]
+    )
+    sheet_name: str | None = None
+
+
+class FormatXlsxCellsParams(StrictParamModel):
+    bold_header: bool = True
+    auto_width: bool = True
+    fill_color: str | None = None
+    sheet_name: str | None = None
+    output_filename: str | None = None
+
+
+class SummarizeXlsxParams(StrictParamModel):
+    sheet_name: str | None = None
+
+
+class MergePdfsParams(StrictParamModel):
+    output_filename: str = Field(default="merged.pdf", min_length=1)
+
+
+class ExtractPdfTextParams(StrictParamModel):
+    pages: list[int] | None = None
+
+
+class SplitPdfParams(StrictParamModel):
+    output_dir: str = Field(default="split_pages", min_length=1)
+    prefix: str = Field(default="page", min_length=1)
+
+
+class ExtractPdfPagesParams(StrictParamModel):
+    pages: list[int] = Field(..., min_length=1)
+    output_filename: str = Field(default="selected_pages.pdf", min_length=1)
+
+
+class ImagesToPdfParams(StrictParamModel):
+    output_filename: str = Field(default="images_combined.pdf", min_length=1)
+
+
+class ConvertImageFormatParams(StrictParamModel):
+    target_format: Literal["png", "jpg", "jpeg", "webp", "bmp", "tiff"]
+    output_dir: str | None = None
+
+
+class ResizeOrRotateImageParams(StrictParamModel):
+    width: int | None = Field(default=None, ge=1, le=20000)
+    height: int | None = Field(default=None, ge=1, le=20000)
+    angle: float | None = None
+    output_filename: str | None = None
+
+
+class CreateThumbnailsParams(StrictParamModel):
+    max_size: int = Field(default=256, ge=16, le=4096)
+    output_dir: str = Field(default="thumbnails", min_length=1)
+
+
+class ListFilesParams(StrictParamModel):
+    subpath: str = ""
+    recursive: bool = False
+
+
+class FindFilesParams(StrictParamModel):
+    pattern: str | None = None
+    extension: str | None = None
+    subpath: str = ""
+
+
+class FindDuplicateFilesParams(StrictParamModel):
+    subpath: str = ""
+    recursive: bool = True
+
+
+class RenameFilesParams(StrictParamModel):
+    new_names: list[str] | None = None
+    prefix: str = ""
+    suffix: str = ""
+    find_text: str | None = None
+    replace_text: str = ""
+
+
+class OrganizeFilesParams(StrictParamModel):
+    strategy: Literal["by_extension", "by_date"] = "by_extension"
+    subpath: str = ""
+
+
+# ---------------------------------------------------------------------------
+# File Validation Rules & Operation Schema Mapping
+# ---------------------------------------------------------------------------
+
+_DOCX_EXTS = frozenset({".docx"})
+_XLSX_EXTS = frozenset({".xlsx"})
+_PDF_EXTS = frozenset({".pdf"})
+_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"})
 
 
 @dataclass(frozen=True)
-class ValidatedOperation:
-    """Fully validated operation ready for immediate read or pending write confirmation."""
+class FileValidationRule:
+    """File-count and extension constraints for an operation."""
 
-    spec: OperationSpec
-    envelope: IntentEnvelope
-    params: BaseModel
-    project_root: Path
-    resolved_files: tuple[Path, ...]
-    proposed_output: OutputTargetPreview | None = None
-    proposed_output_dir: Path | None = None
+    min_files: int = 0
+    max_files: int | None = None
+    allowed_extensions: frozenset[str] | None = None
+    default_output_ext: str | None = None
 
 
 @dataclass(frozen=True)
-class ValidationResult:
-    """Result of validating a raw model response."""
+class OperationValidationSpec:
+    """Pairs a parameter Pydantic model with file validation rules."""
 
-    status: Literal["VALID", "CLARIFICATION_NEEDED"]
-    operation: ValidatedOperation | None = None
-    clarification_question: str | None = None
-    envelope: IntentEnvelope | None = None
+    param_model: type[BaseModel]
+    file_rule: FileValidationRule
 
 
-class IntentValidator:
-    """Validates model outputs before any deterministic Python handler can run."""
+OPERATION_VALIDATION_SPECS: dict[str, OperationValidationSpec] = {
+    # Word
+    "merge_docx": OperationValidationSpec(
+        MergeDocxParams, FileValidationRule(min_files=2, allowed_extensions=_DOCX_EXTS, default_output_ext=".docx")
+    ),
+    "extract_docx_text": OperationValidationSpec(
+        ExtractDocxTextParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_DOCX_EXTS)
+    ),
+    "count_docx_stats": OperationValidationSpec(
+        EmptyParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_DOCX_EXTS)
+    ),
+    "search_docx_text": OperationValidationSpec(
+        SearchTextParams, FileValidationRule(min_files=1, allowed_extensions=_DOCX_EXTS)
+    ),
+    "replace_docx_text": OperationValidationSpec(
+        ReplaceDocxTextParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_DOCX_EXTS, default_output_ext=".docx")
+    ),
+    "create_docx": OperationValidationSpec(
+        CreateDocxParams, FileValidationRule(min_files=0, max_files=1, allowed_extensions=frozenset({".txt"}), default_output_ext=".docx")
+    ),
+    # Excel
+    "read_xlsx": OperationValidationSpec(
+        ReadXlsxParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_XLSX_EXTS)
+    ),
+    "remove_xlsx_duplicates": OperationValidationSpec(
+        RemoveXlsxDuplicatesParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_XLSX_EXTS, default_output_ext=".xlsx")
+    ),
+    "sort_xlsx_rows": OperationValidationSpec(
+        SortXlsxRowsParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_XLSX_EXTS, default_output_ext=".xlsx")
+    ),
+    "filter_xlsx_rows": OperationValidationSpec(
+        FilterXlsxRowsParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_XLSX_EXTS)
+    ),
+    "modify_xlsx_columns": OperationValidationSpec(
+        ModifyXlsxColumnsParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_XLSX_EXTS, default_output_ext=".xlsx")
+    ),
+    "aggregate_xlsx": OperationValidationSpec(
+        AggregateXlsxParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_XLSX_EXTS)
+    ),
+    "format_xlsx_cells": OperationValidationSpec(
+        FormatXlsxCellsParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_XLSX_EXTS, default_output_ext=".xlsx")
+    ),
+    "summarize_xlsx": OperationValidationSpec(
+        SummarizeXlsxParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_XLSX_EXTS)
+    ),
+    # PDF
+    "merge_pdfs": OperationValidationSpec(
+        MergePdfsParams, FileValidationRule(min_files=2, allowed_extensions=_PDF_EXTS, default_output_ext=".pdf")
+    ),
+    "extract_pdf_text": OperationValidationSpec(
+        ExtractPdfTextParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_PDF_EXTS)
+    ),
+    "count_pdf_pages": OperationValidationSpec(
+        EmptyParams, FileValidationRule(min_files=1, allowed_extensions=_PDF_EXTS)
+    ),
+    "split_pdf": OperationValidationSpec(
+        SplitPdfParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_PDF_EXTS)
+    ),
+    "extract_pdf_pages": OperationValidationSpec(
+        ExtractPdfPagesParams, FileValidationRule(min_files=1, max_files=1, allowed_extensions=_PDF_EXTS, default_output_ext=".pdf")
+    ),
+    "search_pdf_text": OperationValidationSpec(
+        SearchTextParams, FileValidationRule(min_files=1, allowed_extensions=_PDF_EXTS)
+    ),
+    "images_to_pdf": OperationValidationSpec(
+        ImagesToPdfParams, FileValidationRule(min_files=1, allowed_extensions=_IMAGE_EXTS, default_output_ext=".pdf")
+    ),
+    # Images
+    "convert_image_format": OperationValidationSpec(
+        ConvertImageFormatParams, FileValidationRule(min_files=1, allowed_extensions=_IMAGE_EXTS)
+    ),
+    "resize_or_rotate_image": OperationValidationSpec(
+        ResizeOrRotateImageParams, FileValidationRule(min_files=1, allowed_extensions=_IMAGE_EXTS)
+    ),
+    "get_image_dimensions": OperationValidationSpec(
+        EmptyParams, FileValidationRule(min_files=1, allowed_extensions=_IMAGE_EXTS)
+    ),
+    "create_thumbnails": OperationValidationSpec(
+        CreateThumbnailsParams, FileValidationRule(min_files=1, allowed_extensions=_IMAGE_EXTS)
+    ),
+    # File management
+    "list_files": OperationValidationSpec(ListFilesParams, FileValidationRule(min_files=0, max_files=0)),
+    "find_files": OperationValidationSpec(FindFilesParams, FileValidationRule(min_files=0, max_files=0)),
+    "find_duplicate_files": OperationValidationSpec(FindDuplicateFilesParams, FileValidationRule(min_files=0, max_files=0)),
+    "rename_files": OperationValidationSpec(RenameFilesParams, FileValidationRule(min_files=1)),
+    "organize_files": OperationValidationSpec(OrganizeFilesParams, FileValidationRule(min_files=0)),
+}
 
-    def __init__(self, registry: OperationRegistry | None = None) -> None:
-        self.registry = registry or OperationRegistry.default()
 
-    def validate(
-        self,
-        raw_model_output: str | dict[str, Any] | IntentEnvelope,
-        project_dir: Path | str,
-    ) -> ValidationResult:
-        """Validate model output against schema, allowlist, paths, and policy rules."""
-        try:
-            path_validator = PathValidator(project_dir)
-        except PathValidationError as exc:
-            raise UnsafePathError(str(exc)) from exc
+@dataclass(frozen=True)
+class ValidatedRequest:
+    """Fully validated, path-sandboxed operation request ready for execution or confirmation."""
 
-        envelope = self._parse_envelope(raw_model_output)
+    intent: str
+    operation_type: Literal["read", "write"]
+    description: str
+    input_files: tuple[Path, ...]
+    proposed_outputs: tuple[Path, ...]
+    output_dir: Path | None
+    subpath: Path | None
+    parameters: BaseModel
+    requires_confirmation: bool
 
-        try:
-            _scan_parameters_for_code_injection(envelope.parameters)
-        except DisallowedOperationError as exc:
-            raise PolicyViolationError(str(exc)) from exc
 
+class Validator:
+    """Validates IntentEnvelope against operation schemas and PathValidator."""
+
+    def __init__(self, path_validator: PathValidator) -> None:
+        self.path_validator = path_validator
+
+    def validate(self, envelope: IntentEnvelope) -> ValidatedRequest:
+        """Validate files, parameters, and output paths for an IntentEnvelope."""
         if envelope.clarification_needed:
-            return self._validate_clarification(envelope)
-
-        raw_intent = (envelope.intent or "").strip()
-        if not raw_intent:
-            raise UnknownOperationError(
-                "Missing operation ID ('intent') when clarification_needed is false."
+            raise IntentValidationError(
+                "Cannot validate an intent that still requires user clarification."
             )
+        if not envelope.intent:
+            raise IntentValidationError("Intent must not be empty.")
 
-        spec = self.registry.get(raw_intent)
+        spec = get_operation_spec(envelope.intent)
         if spec is None:
-            raise UnknownOperationError(
-                f"Operation {raw_intent!r} is not in the approved DeskPilot registry."
+            raise DisallowedOperationError(
+                f"Operation {envelope.intent!r} is not in the DeskPilot allowlist."
+            )
+        val_spec = OPERATION_VALIDATION_SPECS.get(spec.name)
+        if val_spec is None:
+            raise DisallowedOperationError(
+                f"No validation specification registered for {spec.name!r}."
             )
 
-        if envelope.operation_type != spec.operation_type:
-            raise OperationTypeMismatchError(
-                f"Operation '{spec.name}' is classified as '{spec.operation_type}', "
-                f"but model returned '{envelope.operation_type}'."
+        rule = val_spec.file_rule
+        file_count = len(envelope.files)
+        if file_count < rule.min_files:
+            raise IntentValidationError(
+                f"Operation '{spec.name}' requires at least {rule.min_files} file(s), got {file_count}."
             )
-
-        if spec.operation_type == "write" and not envelope.requires_confirmation:
-            raise PolicyViolationError(
-                f"Write operation '{spec.name}' must have requires_confirmation=true."
+        if rule.max_files is not None and file_count > rule.max_files:
+            raise IntentValidationError(
+                f"Operation '{spec.name}' accepts at most {rule.max_files} file(s), got {file_count}."
             )
 
         try:
-            validated_params = spec.param_schema.model_validate(envelope.parameters)
+            validated_inputs = tuple(
+                self.path_validator.validate_input_file(
+                    raw_path, allowed_extensions=rule.allowed_extensions
+                )
+                for raw_path in envelope.files
+            )
+        except PathValidationError as exc:
+            raise IntentValidationError(str(exc)) from exc
+
+        try:
+            params_obj = val_spec.param_model.model_validate(envelope.parameters)
         except ValidationError as exc:
-            raise InvalidParametersError(
+            raise IntentValidationError(
                 f"Invalid parameters for '{spec.name}': {exc}"
             ) from exc
 
-        resolved_files = self._validate_files(spec, envelope.files, path_validator)
-        self._validate_parameter_paths(spec, validated_params, resolved_files, path_validator)
-
-        output_preview, output_dir = self._validate_outputs(
-            spec,
-            validated_params,
-            resolved_files,
-            path_validator,
+        proposed_outputs, output_dir, subpath = self._resolve_param_paths(
+            spec.name, rule, params_obj, validated_inputs
         )
 
-        operation = ValidatedOperation(
-            spec=spec,
-            envelope=envelope,
-            params=validated_params,
-            project_root=path_validator.project_root,
-            resolved_files=resolved_files,
-            proposed_output=output_preview,
-            proposed_output_dir=output_dir,
-        )
-        return ValidationResult(
-            status="VALID",
-            operation=operation,
-            envelope=envelope,
+        return ValidatedRequest(
+            intent=spec.name,
+            operation_type=spec.operation_type,
+            description=spec.description,
+            input_files=validated_inputs,
+            proposed_outputs=proposed_outputs,
+            output_dir=output_dir,
+            subpath=subpath,
+            parameters=params_obj,
+            requires_confirmation=(spec.operation_type == "write"),
         )
 
-    def _parse_envelope(
-        self, raw_model_output: str | dict[str, Any] | IntentEnvelope
-    ) -> IntentEnvelope:
-        if isinstance(raw_model_output, IntentEnvelope):
-            return raw_model_output
-        if isinstance(raw_model_output, str):
-            payload = extract_json_object(raw_model_output)
-        elif isinstance(raw_model_output, dict):
-            payload = raw_model_output
-        else:
-            raise MalformedModelResponseError(
-                f"Unsupported model output type: {type(raw_model_output).__name__}."
-            )
-        try:
-            return IntentEnvelope.model_validate(payload)
-        except ValidationError as exc:
-            raise IntentValidationError(f"Response failed DeskPilot schema: {exc}") from exc
-
-    def _validate_clarification(self, envelope: IntentEnvelope) -> ValidationResult:
-        question = (envelope.clarification_question or "").strip()
-        if not question:
-            raise IntentValidationError(
-                "Ambiguous response must provide a non-empty clarification_question."
-            )
-        candidate_intent = (envelope.intent or "").strip()
-        if (
-            candidate_intent.lower() not in _CLARIFICATION_PLACEHOLDERS
-            and not self.registry.contains(candidate_intent)
-        ):
-            raise UnknownOperationError(
-                f"Disallowed operation {candidate_intent!r} in clarification response."
-            )
-        return ValidationResult(
-            status="CLARIFICATION_NEEDED",
-            clarification_question=question,
-            envelope=envelope,
-        )
-
-    def _validate_files(
+    def _resolve_param_paths(
         self,
-        spec: OperationSpec,
-        files: list[str],
-        path_validator: PathValidator,
-    ) -> tuple[Path, ...]:
-        rule = spec.file_rule
-        count = len(files)
-        if count < rule.min_files:
-            raise FileValidationError(
-                f"Operation '{spec.name}' requires at least {rule.min_files} file(s), got {count}."
-            )
-        if rule.max_files is not None and count > rule.max_files:
-            raise FileValidationError(
-                f"Operation '{spec.name}' accepts at most {rule.max_files} file(s), got {count}."
-            )
-
-        resolved: list[Path] = []
-        for raw_file in files:
-            try:
-                path = path_validator.validate_input_file(
-                    raw_file,
-                    allowed_extensions=rule.allowed_extensions,
-                    must_exist=rule.must_exist,
-                )
-            except PathSecurityError as exc:
-                raise UnsafePathError(str(exc)) from exc
-            except PathValidationError as exc:
-                raise FileValidationError(str(exc)) from exc
-            resolved.append(path)
-        return tuple(resolved)
-
-    def _validate_parameter_paths(
-        self,
-        spec: OperationSpec,
-        params: BaseModel,
-        resolved_files: tuple[Path, ...],
-        path_validator: PathValidator,
-    ) -> None:
-        if hasattr(params, "subpath"):
-            subpath_val = getattr(params, "subpath")
-            if isinstance(subpath_val, str) and subpath_val.strip():
-                try:
-                    path_validator.validate_subpath(
-                        subpath_val,
-                        must_exist=True,
-                        expect_dir=True,
-                    )
-                except PathValidationError as exc:
-                    raise UnsafePathError(str(exc)) from exc
-
-        if spec.name == "rename_files":
-            new_names = getattr(params, "new_names", None)
-            if new_names is not None:
-                if len(new_names) != len(resolved_files):
-                    raise InvalidParametersError(
-                        f"rename_files 'new_names' length ({len(new_names)}) must match "
-                        f"'files' length ({len(resolved_files)})."
-                    )
-                for target_name in new_names:
-                    try:
-                        path_validator.validate_output_filename(target_name)
-                    except PathValidationError as exc:
-                        raise UnsafePathError(str(exc)) from exc
-
-    def _validate_outputs(
-        self,
-        spec: OperationSpec,
-        params: BaseModel,
-        resolved_files: tuple[Path, ...],
-        path_validator: PathValidator,
-    ) -> tuple[OutputTargetPreview | None, Path | None]:
-        rule = spec.file_rule
-        output_preview: OutputTargetPreview | None = None
+        intent: str,
+        rule: FileValidationRule,
+        params_obj: BaseModel,
+        validated_inputs: tuple[Path, ...],
+    ) -> tuple[tuple[Path, ...], Path | None, Path | None]:
+        """Validate and compute any output_filename, output_dir, and subpath parameters."""
+        proposed_outputs: list[Path] = []
         output_dir: Path | None = None
+        subpath: Path | None = None
 
-        if rule.output_field:
-            raw_output = getattr(params, rule.output_field, None)
-            if not raw_output:
-                if rule.default_output_filename:
-                    raw_output = rule.default_output_filename
-                elif resolved_files:
-                    first = resolved_files[0]
-                    raw_output = f"{first.stem}_edited{first.suffix}"
+        try:
+            if hasattr(params_obj, "subpath"):
+                raw_sub = getattr(params_obj, "subpath") or ""
+                subpath = self.path_validator.validate_directory(raw_sub, must_exist=True)
 
-            if raw_output:
-                backup_manager = BackupManager(path_validator.project_root)
-                output_manager = OutputManager(path_validator, backup_manager)
-                try:
-                    output_preview = output_manager.preview_target(
-                        raw_output,
-                        expected_extensions=rule.output_extensions,
+            if hasattr(params_obj, "output_dir"):
+                raw_out_dir = getattr(params_obj, "output_dir")
+                if raw_out_dir:
+                    output_dir = self.path_validator.validate_directory(
+                        raw_out_dir, must_exist=False
                     )
-                except PathValidationError as exc:
-                    raise UnsafePathError(str(exc)) from exc
 
-        if rule.output_dir_field:
-            raw_dir = getattr(params, rule.output_dir_field, None)
-            if isinstance(raw_dir, str) and raw_dir.strip():
-                try:
-                    output_dir = path_validator.validate_subpath(
-                        raw_dir,
-                        must_exist=False,
-                        expect_dir=False,
+            if hasattr(params_obj, "output_filename"):
+                raw_out = getattr(params_obj, "output_filename")
+                if raw_out:
+                    allowed_ext = (
+                        frozenset({rule.default_output_ext}) if rule.default_output_ext else None
                     )
-                except PathValidationError as exc:
-                    raise UnsafePathError(str(exc)) from exc
+                    proposed_outputs.append(
+                        self.path_validator.validate_output_path(
+                            raw_out, allowed_extensions=allowed_ext
+                        )
+                    )
+                elif validated_inputs:
+                    first = validated_inputs[0]
+                    default_name = f"{first.stem}_updated{first.suffix}"
+                    proposed_outputs.append(first.with_name(default_name))
 
-        return output_preview, output_dir
+            if intent == "rename_files" and hasattr(params_obj, "new_names"):
+                new_names = getattr(params_obj, "new_names")
+                if new_names is not None:
+                    if len(new_names) != len(validated_inputs):
+                        raise IntentValidationError(
+                            "rename_files 'new_names' length must match 'files' length."
+                        )
+                    for src, new_name in zip(validated_inputs, new_names):
+                        rel_target = (src.parent / new_name).relative_to(
+                            self.path_validator.project_root
+                        )
+                        proposed_outputs.append(
+                            self.path_validator.validate_output_path(rel_target.as_posix())
+                        )
+        except PathValidationError as exc:
+            raise IntentValidationError(str(exc)) from exc
+
+        return tuple(proposed_outputs), output_dir, subpath

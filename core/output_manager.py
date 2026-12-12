@@ -1,44 +1,31 @@
-"""Collision-safe output path resolution for DeskPilot write operations."""
+"""Collision-safe output path resolution and execution result container."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Literal
+from typing import Any, Literal
 
-from safety.backup_manager import BackupManager
+from safety.backup_manager import BackupManager, BackupRecord
+from safety.confirmation import ConfirmationDecision
 from safety.path_validator import PathValidator
 
 
-SaveMode = Literal["collision_safe", "overwrite", "custom"]
-
-
 @dataclass(frozen=True)
-class OutputTargetPreview:
-    """Preview of proposed and collision-safe output paths before confirmation."""
+class ExecutionResult:
+    """Structured result returned by all deterministic DeskPilot operations."""
 
-    proposed_path: Path
-    collision_safe_path: Path
-    exists: bool
-
-
-def make_collision_safe_path(target_path: Path) -> Path:
-    """Return target_path if unused, otherwise append an incremental numeric suffix."""
-    if not target_path.exists():
-        return target_path
-    stem = target_path.stem
-    suffix = target_path.suffix
-    parent = target_path.parent
-    counter = 1
-    while True:
-        candidate = parent / f"{stem}_{counter}{suffix}"
-        if not candidate.exists():
-            return candidate
-        counter += 1
+    success: bool
+    intent: str
+    operation_type: Literal["read", "write"]
+    summary: str
+    data: Any = None
+    output_paths: tuple[Path, ...] = ()
+    backup_paths: tuple[Path, ...] = ()
 
 
 class OutputManager:
-    """Resolves safe output destinations and coordinates pre-overwrite backups."""
+    """Resolves collision-safe output paths and coordinates pre-write backups."""
 
     def __init__(
         self,
@@ -48,51 +35,43 @@ class OutputManager:
         self.path_validator = path_validator
         self.backup_manager = backup_manager
 
-    def preview_target(
-        self,
-        raw_filename: str,
-        *,
-        expected_extensions: Iterable[str] | None = None,
-    ) -> OutputTargetPreview:
-        """Validate a proposed output filename and detect whether it collides."""
-        proposed = self.path_validator.validate_output_filename(
-            raw_filename,
-            expected_extensions=expected_extensions,
-        )
-        return OutputTargetPreview(
-            proposed_path=proposed,
-            collision_safe_path=make_collision_safe_path(proposed),
-            exists=proposed.exists(),
-        )
+    @staticmethod
+    def resolve_collision_safe_path(target_path: Path) -> Path:
+        """Return target_path if free, otherwise stem_1.ext, stem_2.ext, etc."""
+        if not target_path.exists():
+            return target_path
+        stem = target_path.stem
+        suffix = target_path.suffix
+        parent = target_path.parent
+        counter = 1
+        while True:
+            candidate = parent / f"{stem}_{counter}{suffix}"
+            if not candidate.exists():
+                return candidate
+            counter += 1
 
-    def resolve_final_target(
+    def prepare_output_path(
         self,
         proposed_path: Path,
+        decision: ConfirmationDecision,
         *,
-        save_mode: SaveMode = "collision_safe",
-        custom_filename: str | None = None,
-        expected_extensions: Iterable[str] | None = None,
-    ) -> tuple[Path, Path | None]:
-        """Resolve the final destination path after user confirmation.
-
-        Returns:
-            (final_output_path, backup_path_if_created)
-        """
+        allowed_extensions: frozenset[str] | None = None,
+    ) -> tuple[Path, BackupRecord | None]:
+        """Resolve final output path and create a backup if overwriting an existing file."""
         target = proposed_path
-        if save_mode == "custom":
-            if not custom_filename or not custom_filename.strip():
-                raise ValueError("custom_filename is required when save_mode is 'custom'.")
-            target = self.path_validator.validate_output_filename(
-                custom_filename,
-                expected_extensions=expected_extensions,
+        if decision.save_mode == "custom_name" and decision.custom_output_name:
+            target = self.path_validator.validate_output_path(
+                decision.custom_output_name,
+                allowed_extensions=allowed_extensions,
             )
 
-        backup_path: Path | None = None
-        if target.exists():
-            if save_mode == "overwrite":
-                backup_path = self.backup_manager.create_backup(target)
-            else:
-                target = make_collision_safe_path(target)
+        if decision.save_mode == "overwrite_with_backup":
+            backup_record: BackupRecord | None = None
+            if target.exists() and target.is_file():
+                backup_record = self.backup_manager.create_backup(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            return target, backup_record
 
-        target.parent.mkdir(parents=True, exist_ok=True)
-        return target, backup_path
+        safe_target = self.resolve_collision_safe_path(target)
+        safe_target.parent.mkdir(parents=True, exist_ok=True)
+        return safe_target, None

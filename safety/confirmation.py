@@ -1,189 +1,94 @@
-"""Explicit write-operation confirmation manager for DeskPilot."""
+"""Write-operation confirmation gate for DeskPilot."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from datetime import datetime, timezone
-from typing import Literal
-from uuid import uuid4
-
-from core.output_manager import SaveMode
-from core.validator import ValidatedOperation
-from safety.path_validator import PathValidator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+import uuid
 
 
-ConfirmationState = Literal["PENDING", "APPROVED", "REJECTED"]
-
-
-class ConfirmationError(RuntimeError):
-    """Raised when confirmation state is missing, invalid, or already resolved."""
+SaveMode = Literal["new_file", "overwrite_with_backup", "custom_name"]
 
 
 class ConfirmationRequiredError(PermissionError):
-    """Raised if a write operation attempts to run without explicit user approval."""
+    """Raised when a write operation is attempted without explicit user approval."""
 
 
 @dataclass(frozen=True)
-class PendingConfirmation:
-    """Represents a validated write operation awaiting explicit user approval."""
+class ConfirmationRequest:
+    """Structured preview presented to the user before any write operation executes."""
 
-    confirmation_id: str
-    operation: ValidatedOperation
-    operation_id: str
+    request_id: str
+    intent: str
     description: str
-    input_files: tuple[str, ...]
-    proposed_output: str | None
-    collision_safe_output: str | None
-    target_exists: bool
-    available_save_modes: tuple[SaveMode, ...]
-    state: ConfirmationState
-    created_at: str
+    operation_type: Literal["write"]
+    source_files: tuple[Path, ...]
+    proposed_outputs: tuple[Path, ...]
+    collisions: tuple[Path, ...]
+    parameters: dict[str, Any] = field(default_factory=dict)
+    save_mode_options: tuple[SaveMode, ...] = (
+        "new_file",
+        "overwrite_with_backup",
+        "custom_name",
+    )
 
 
 @dataclass(frozen=True)
 class ConfirmationDecision:
-    """Immutable user decision resolving a pending write confirmation."""
+    """User's explicit approval or cancellation decision for a ConfirmationRequest."""
 
-    confirmation_id: str
+    request_id: str
     approved: bool
-    save_mode: SaveMode = "collision_safe"
-    custom_output_filename: str | None = None
-    reason: str | None = None
-    decided_at: str = ""
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    save_mode: SaveMode = "new_file"
+    custom_output_name: str | None = None
 
 
 class ConfirmationManager:
-    """Manages pending write confirmations and enforces explicit approval before writes."""
+    """Builds confirmation payloads and verifies explicit approval tokens."""
 
-    def __init__(self) -> None:
-        self._records: dict[str, PendingConfirmation] = {}
-        self._decisions: dict[str, ConfirmationDecision] = {}
-
-    def create_pending(self, operation: ValidatedOperation) -> PendingConfirmation:
-        """Put a validated write operation into PENDING confirmation state."""
-        if operation.spec.operation_type != "write":
-            raise ConfirmationError(
-                f"Only 'write' operations enter confirmation; got '{operation.spec.operation_type}'."
-            )
-
-        path_validator = PathValidator(operation.project_root)
-        rel_inputs = tuple(path_validator.to_relative(p) for p in operation.resolved_files)
-
-        proposed_rel: str | None = None
-        collision_safe_rel: str | None = None
-        target_exists = False
-
-        if operation.proposed_output is not None:
-            proposed_rel = path_validator.to_relative(operation.proposed_output.proposed_path)
-            collision_safe_rel = path_validator.to_relative(
-                operation.proposed_output.collision_safe_path
-            )
-            target_exists = operation.proposed_output.exists
-        elif operation.proposed_output_dir is not None:
-            proposed_rel = path_validator.to_relative(operation.proposed_output_dir)
-            collision_safe_rel = proposed_rel
-            target_exists = operation.proposed_output_dir.exists()
-
-        confirmation_id = uuid4().hex
-        record = PendingConfirmation(
-            confirmation_id=confirmation_id,
-            operation=operation,
-            operation_id=operation.spec.name,
-            description=operation.spec.description,
-            input_files=rel_inputs,
-            proposed_output=proposed_rel,
-            collision_safe_output=collision_safe_rel,
-            target_exists=target_exists,
-            available_save_modes=("collision_safe", "overwrite", "custom"),
-            state="PENDING",
-            created_at=_utc_now_iso(),
-        )
-        self._records[confirmation_id] = record
-        return record
-
-    def get_pending(self, confirmation_id: str) -> PendingConfirmation | None:
-        """Retrieve a confirmation record by ID."""
-        return self._records.get(confirmation_id)
-
-    def list_pending(self) -> list[PendingConfirmation]:
-        """Return all currently unresolved confirmation requests."""
-        return [rec for rec in self._records.values() if rec.state == "PENDING"]
-
-    def approve(
+    def build_request(
         self,
-        confirmation_id: str,
         *,
-        save_mode: SaveMode = "collision_safe",
-        custom_output_filename: str | None = None,
-    ) -> tuple[PendingConfirmation, ConfirmationDecision]:
-        """Explicitly approve a pending write confirmation."""
-        record = self._require_pending_record(confirmation_id)
-        if save_mode == "custom":
-            if not custom_output_filename or not custom_output_filename.strip():
-                raise ConfirmationError(
-                    "custom_output_filename must be provided when save_mode is 'custom'."
-                )
-            path_validator = PathValidator(record.operation.project_root)
-            path_validator.validate_output_filename(
-                custom_output_filename,
-                expected_extensions=record.operation.spec.file_rule.output_extensions,
-            )
-
-        updated = replace(record, state="APPROVED")
-        decision = ConfirmationDecision(
-            confirmation_id=confirmation_id,
-            approved=True,
-            save_mode=save_mode,
-            custom_output_filename=custom_output_filename,
-            decided_at=_utc_now_iso(),
+        intent: str,
+        description: str,
+        source_files: list[Path],
+        proposed_outputs: list[Path],
+        parameters: dict[str, Any] | None = None,
+    ) -> ConfirmationRequest:
+        """Create a ConfirmationRequest with collision detection for proposed outputs."""
+        collisions = tuple(path for path in proposed_outputs if path.exists())
+        return ConfirmationRequest(
+            request_id=uuid.uuid4().hex,
+            intent=intent,
+            description=description,
+            operation_type="write",
+            source_files=tuple(source_files),
+            proposed_outputs=tuple(proposed_outputs),
+            collisions=collisions,
+            parameters=dict(parameters or {}),
         )
-        self._records[confirmation_id] = updated
-        self._decisions[confirmation_id] = decision
-        return updated, decision
 
-    def reject(
+    def verify_decision(
         self,
-        confirmation_id: str,
-        *,
-        reason: str | None = None,
-    ) -> tuple[PendingConfirmation, ConfirmationDecision]:
-        """Reject/cancel a pending write confirmation."""
-        record = self._require_pending_record(confirmation_id)
-        updated = replace(record, state="REJECTED")
-        decision = ConfirmationDecision(
-            confirmation_id=confirmation_id,
-            approved=False,
-            reason=reason or "Cancelled by user.",
-            decided_at=_utc_now_iso(),
-        )
-        self._records[confirmation_id] = updated
-        self._decisions[confirmation_id] = decision
-        return updated, decision
-
-    def assert_approved(self, confirmation_id: str) -> tuple[PendingConfirmation, ConfirmationDecision]:
-        """Verify that a write confirmation was explicitly approved and not rejected."""
-        record = self._records.get(confirmation_id)
-        decision = self._decisions.get(confirmation_id)
-        if record is None or decision is None:
+        request: ConfirmationRequest,
+        decision: ConfirmationDecision | None,
+    ) -> ConfirmationDecision:
+        """Ensure an explicit, matching approval decision exists before writing to disk."""
+        if decision is None:
             raise ConfirmationRequiredError(
-                f"Write confirmation '{confirmation_id}' has not been approved."
+                f"Write operation '{request.intent}' requires explicit user confirmation."
             )
-        if record.state != "APPROVED" or not decision.approved:
+        if decision.request_id != request.request_id:
             raise ConfirmationRequiredError(
-                f"Write confirmation '{confirmation_id}' is in state '{record.state}'."
+                "Confirmation decision ID does not match the pending request."
             )
-        return record, decision
-
-    def _require_pending_record(self, confirmation_id: str) -> PendingConfirmation:
-        record = self._records.get(confirmation_id)
-        if record is None:
-            raise ConfirmationError(f"Unknown confirmation ID: {confirmation_id!r}.")
-        if record.state != "PENDING":
-            raise ConfirmationError(
-                f"Confirmation {confirmation_id!r} is already resolved ({record.state})."
+        if not decision.approved:
+            raise ConfirmationRequiredError(
+                f"Write operation '{request.intent}' was cancelled by the user."
             )
-        return record
+        if decision.save_mode == "custom_name" and not (decision.custom_output_name or "").strip():
+            raise ConfirmationRequiredError(
+                "Custom output filename must be provided when save_mode is 'custom_name'."
+            )
+        return decision
